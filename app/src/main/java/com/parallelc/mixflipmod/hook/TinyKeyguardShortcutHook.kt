@@ -75,6 +75,8 @@ object TinyKeyguardShortcutHook : BaseHook() {
 
     private var torchOn = false
     private var torchCameraId: String? = null
+    // 画中画当前布局是否外屏（getInsetBounds 每次调用都会刷新；供无接收者的静态钩子用）
+    private var pipOnCoverCached = false
     private var flashlightController: Any? = null
     private var nativeCameraBgWidthId = 0
     private var nativeCameraBgSizePx = 0
@@ -159,6 +161,15 @@ object TinyKeyguardShortcutHook : BaseHook() {
     // 横屏视频可放大到 100% 宽并自由横向拖动，内屏保持原生
     private fun hookPipCoverInsets(param: PackageReadyParam) {
         runCatching {
+            // 画中画当前是否在外屏（所有干预只允许在外屏生效，内屏一律放行）
+            fun pipOnCover(state: Any?): Boolean {
+                val layout = runCatching {
+                    state?.getField("mPipDisplayLayoutState")?.getField("mDisplayLayout")
+                }.getOrNull() ?: return false
+                val w = (runCatching { layout.getField("mWidth") }.getOrNull() as? Int) ?: return false
+                val h = (runCatching { layout.getField("mHeight") }.getOrNull() as? Int) ?: return false
+                return min(w, h).toFloat() / max(w, h) > 0.7f
+            }
             val layoutStateClass = param.classLoader
                 .findClass("com.android.wm.shell.common.pip.PipDisplayLayoutState")
             hook(layoutStateClass.method("getInsetBounds"), after { chain, result ->
@@ -169,6 +180,7 @@ object TinyKeyguardShortcutHook : BaseHook() {
                 val height = (layout.getField("mHeight") as? Int) ?: return@after result
                 // 外屏判定：短/长边比 > 0.7（外屏 1208/1392≈0.868，内屏 1224/2912≈0.42）
                 val ratio = min(width, height).toFloat() / max(width, height)
+                pipOnCoverCached = ratio > 0.7f
                 if (ratio <= 0.7f) return@after result
                 // 左右上下全放开：满宽、可拖到屏幕最底部
                 rect.left = 0
@@ -227,7 +239,8 @@ object TinyKeyguardShortcutHook : BaseHook() {
                 val last = runCatching { handler.getField("mLastResizeBounds") as? Rect }.getOrNull()
                 val maxSize = runCatching { handler.getField("mMaxSize") as? Point }.getOrNull()
                 val skipSnap = last != null && maxSize != null &&
-                    (last.width() >= maxSize.x * 2 / 3f || last.height() >= maxSize.y * 2 / 3f)
+                    (last.width() >= maxSize.x * 2 / 3f || last.height() >= maxSize.y * 2 / 3f) &&
+                    pipOnCover(runCatching { handler.getField("mPipBoundsState") }.getOrNull())
                 if (!skipSnap) return@hook chain.proceed()
                 val original = Point(maxSize)
                 maxSize.set(Int.MAX_VALUE / 2, Int.MAX_VALUE / 2)
@@ -406,8 +419,9 @@ object TinyKeyguardShortcutHook : BaseHook() {
                 val rect = chain.args.getOrNull(0) as? Rect
                 val movement = chain.args.getOrNull(1) as? Rect
                 // 移动区退化（宽或高为 0）= 画中画超过屏幕：跳过吸附；
-                // 正常尺寸时移动区恒为正（屏宽-画中画宽），不受影响
-                if (rect != null && movement != null &&
+                // 正常尺寸时移动区恒为正（屏宽-画中画宽），不受影响。
+                // 仅外屏生效（内屏画中画放行原生吸附，避免干扰内外屏切换）
+                if (pipOnCoverCached && rect != null && movement != null &&
                     (movement.width() <= 0 || movement.height() <= 0)
                 ) {
                     logInfo(

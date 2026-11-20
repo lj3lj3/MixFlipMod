@@ -460,7 +460,15 @@ object SystemHook {
             // 缓存 policy 与焦点窗口，供开关切换时立即生效
             lastInsetsPolicy = chain.thisObject
             lastTopWindow = chain.args[0]
+            val wasFocused = hideStatusBarFocused
             hideStatusBarFocused = shouldHideStatusBar(chain.args[0])
+            if (wasFocused && !hideStatusBarFocused) {
+                // 从隐藏态切出（展开内屏）：服务端恢复显示 + 还原窗口位，
+                // 修复此前"展开后状态栏消失"的状态泄漏
+                runCatching { chain.thisObject?.callMethod("showSystemBars", statusBarTypeBit) }
+                    .onFailure { log("restore status bar failed", it) }
+                restoreStrippedStatusBarWindows()
+            }
             if (!hideStatusBarFocused) return@after null
             runCatching { chain.thisObject?.callMethod("hideSystemBars", statusBarTypeBit) }
                 .onFailure { log("hide status bar failed", it) }
@@ -520,10 +528,17 @@ object SystemHook {
     }
 
     private fun normalizeStatusBarRequest(window: Any?) {
-        if (!shouldHideStatusBar(window)) return
         val current = window?.getField("mRequestedVisibleTypes") as? Int ?: return
-        if (current and statusBarTypeBit != 0) {
-            window.setField("mRequestedVisibleTypes", current and statusBarTypeBit.inv())
+        if (shouldHideStatusBar(window)) {
+            if (current and statusBarTypeBit != 0) {
+                statusBarStrippedWindows[window] = true
+                window.setField("mRequestedVisibleTypes", current and statusBarTypeBit.inv())
+            }
+        } else if (statusBarStrippedWindows.remove(window) != null &&
+            current and statusBarTypeBit == 0
+        ) {
+            // 隐藏语义已解除（展开内屏/开关关闭）：还原我们清掉的状态栏位
+            window.setField("mRequestedVisibleTypes", current or statusBarTypeBit)
         }
     }
 
@@ -546,6 +561,7 @@ object SystemHook {
         hideStatusBarFocused = hide
         runCatching { policy.callMethod(if (hide) "hideSystemBars" else "showSystemBars", statusBarTypeBit) }
             .onFailure { log("toggle hide status bar failed", it) }
+        if (!hide) restoreStrippedStatusBarWindows()
     }
 
 
@@ -818,6 +834,25 @@ object SystemHook {
     private var lastInsetsPolicy: Any? = null
     @Volatile
     private var lastTopWindow: Any? = null
+
+    // 被我们清掉状态栏位的窗口（键为 WindowState，弱引用防泄漏），
+    // 展开内屏/关闭开关时据此还原，否则应用窗口会一直保持"无状态栏"请求
+    private val statusBarStrippedWindows = java.util.WeakHashMap<Any, Boolean>()
+
+    // 还原所有被我们清掉状态栏位的窗口
+    private fun restoreStrippedStatusBarWindows() {
+        val iter = statusBarStrippedWindows.keys.iterator()
+        while (iter.hasNext()) {
+            val win = iter.next()
+            runCatching {
+                val current = win?.getField("mRequestedVisibleTypes") as? Int
+                if (current != null && current and statusBarTypeBit == 0) {
+                    win.setField("mRequestedVisibleTypes", current or statusBarTypeBit)
+                }
+            }
+            iter.remove()
+        }
+    }
 
     // 隐藏状态栏不生效的包：锁屏/通知栏、外屏桌面、主屏桌面
     private val hideStatusBarExcludedPackages =
