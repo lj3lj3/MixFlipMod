@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -16,8 +17,10 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
 import android.util.AttributeSet
+import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.SurfaceControl
 import android.view.View
 import android.view.ViewAnimationUtils
 import android.view.ViewGroup
@@ -37,8 +40,11 @@ import com.parallelc.mixflipmod.hook.util.logInfo
 import com.parallelc.mixflipmod.hook.util.method
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.lang.ref.WeakReference
+import java.util.function.Consumer
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * 外屏锁屏快捷按钮：在原生相机圆按钮右侧追加手电筒 / 静音两个按钮。
@@ -121,8 +127,13 @@ object TinyKeyguardShortcutHook : BaseHook() {
     )
 
     override fun setupHooks(prefKey: String, param: PackageReadyParam) {
-        if (prefKey != Prefs.SYSTEMUI_TINY_LOCK_SHORTCUTS) return
+        when (prefKey) {
+            Prefs.SYSTEMUI_TINY_LOCK_SHORTCUTS -> installShortcutHooks(param)
+            Prefs.SYSTEMUI_PIP_COVER_FULLWIDTH -> hookPipCoverInsets(param)
+        }
+    }
 
+    private fun installShortcutHooks(param: PackageReadyParam) {
         val cameraViewClass = param.classLoader.findClass("com.android.keyguard.widget.TinyCameraView")
         hookCameraSize(cameraViewClass)
 
@@ -137,11 +148,304 @@ object TinyKeyguardShortcutHook : BaseHook() {
         }
         hookPanelTouch(param)
         hookBlurUtils(param)
-        hookSelfTest(param)
         hookFlashlightController(param)
         hookRingerMode(param)
         hookNativeCameraOverlaySize(param)
         logInfo("[sysui] tiny lock shortcuts hook installed")
+    }
+
+    // 外屏画中画满宽：外屏的 stableInsets.left 高达 398px（摄像头稳定区），
+    // 把 PIP 容器左右夹到只剩 412px；这里外屏时把容器左右放满全屏，
+    // 横屏视频可放大到 100% 宽并自由横向拖动，内屏保持原生
+    private fun hookPipCoverInsets(param: PackageReadyParam) {
+        runCatching {
+            val layoutStateClass = param.classLoader
+                .findClass("com.android.wm.shell.common.pip.PipDisplayLayoutState")
+            hook(layoutStateClass.method("getInsetBounds"), after { chain, result ->
+                val state = chain.thisObject ?: return@after result
+                val rect = result as? Rect ?: return@after result
+                val layout = state.getField("mDisplayLayout") ?: return@after result
+                val width = (layout.getField("mWidth") as? Int) ?: return@after result
+                val height = (layout.getField("mHeight") as? Int) ?: return@after result
+                // 外屏判定：短/长边比 > 0.7（外屏 1208/1392≈0.868，内屏 1224/2912≈0.42）
+                val ratio = min(width, height).toFloat() / max(width, height)
+                if (ratio <= 0.7f) return@after result
+                // 左右上下全放开：满宽、可拖到屏幕最底部
+                rect.left = 0
+                rect.right = width
+                rect.bottom = height
+                result
+            })
+            // 外屏捏合放大上限提到屏幕的 150%（getMaxSize 是缩放手势的唯一约束）
+            val sizeSpecClass = param.classLoader
+                .findClass("com.android.wm.shell.common.pip.PhoneSizeSpecSource")
+            hook(sizeSpecClass.method("getMaxSize", Float::class.javaPrimitiveType!!), after { chain, result ->
+                val state = chain.thisObject?.getField("pipDisplayLayoutState")
+                    ?: return@after result
+                val layout = state.getField("mDisplayLayout") ?: return@after result
+                val layoutWidth = (layout.getField("mWidth") as? Int) ?: return@after result
+                val layoutHeight = (layout.getField("mHeight") as? Int) ?: return@after result
+                val ratio = min(layoutWidth, layoutHeight).toFloat() / max(layoutWidth, layoutHeight)
+                if (ratio <= 0.7f) return@after result
+                val size = result as? Size ?: return@after result
+                Size(
+                    (size.width * 1.5f).toInt(),
+                    (size.height * 1.5f).toInt(),
+                )
+            })
+            // 松手吸附修正：画中画超出屏幕时，原生把移动范围钳成 (0,0)，
+            // finishResize 会把它"靠边回弹"到左上角；改为钉在当前左/上，
+            // 保持松手时的实际位置与比例（正常尺寸不受影响）
+            val boundsAlgoClass = param.classLoader
+                .findClass("com.android.wm.shell.common.pip.PipBoundsAlgorithm")
+            hook(
+                boundsAlgoClass.method(
+                    "getMovementBounds",
+                    Rect::class.java,
+                    Boolean::class.javaPrimitiveType!!,
+                ),
+                after { chain, result ->
+                    val bounds = chain.args.getOrNull(0) as? Rect ?: return@after result
+                    val rect = result as? Rect ?: return@after result
+                    if (rect.width() <= 0 || rect.height() <= 0) {
+                        logInfo(
+                            "[pip] movement degenerate pip=${bounds.width()}x${bounds.height()} " +
+                                "at ${bounds.left},${bounds.top} -> pin position"
+                        )
+                        rect.set(bounds.left, bounds.top, bounds.left, bounds.top)
+                    }
+                    result
+                },
+            )
+            // 松手时「≥90% 最大尺寸就吸附到最大」在放大 150% 上限下会把 135%+ 的画中画
+            // 直接跳到 150%；超过屏幕（100%）时禁用该吸附，保留拖出的实际比例
+            val resizeHandlerClass = param.classLoader
+                .findClass("com.android.wm.shell.pip.phone.PipResizeGestureHandler")
+            // 手势端：跳过 90%→max 吸附（保持实际比例）
+            hook(resizeHandlerClass.method("finishResize")) { chain ->
+                val handler = chain.thisObject
+                val last = runCatching { handler.getField("mLastResizeBounds") as? Rect }.getOrNull()
+                val maxSize = runCatching { handler.getField("mMaxSize") as? Point }.getOrNull()
+                val skipSnap = last != null && maxSize != null &&
+                    (last.width() >= maxSize.x * 2 / 3f || last.height() >= maxSize.y * 2 / 3f)
+                if (!skipSnap) return@hook chain.proceed()
+                val original = Point(maxSize)
+                maxSize.set(Int.MAX_VALUE / 2, Int.MAX_VALUE / 2)
+                val result = chain.proceed()
+                maxSize.set(original.x, original.y)
+                result
+            }
+            // 靠边回弹的真凶：缩放末端的 scheduleAnimateResizePip 目标 rect 被对齐到屏幕边缘
+            // （超屏时 left 变成大负值），250ms 动画把画中画"吸"到边缘；
+            // 画中画超过屏幕时把目标改为动画起点，取消靠边滑动。
+            // 两个重载都拦（4 参走 MIUI 直接调用路径，6 参走 finishResize 路径）
+            val taskOrganizerClass = param.classLoader
+                .findClass("com.android.wm.shell.pip.PipTaskOrganizer")
+            // 回弹真凶：onMovementBoundsChanged 把移动边界变化后的 rect 直接当作
+            // 画中画边界应用（setBounds + prepareFinishResizeTransaction，
+            // 不经过 finishResize 漏斗）。超屏时在这里直接拦截：
+            // 保持当前位置（松手处），尺寸等比钳到屏幕 150%
+            val wctClass = param.classLoader.findClass("android.window.WindowContainerTransaction")
+            hook(
+                taskOrganizerClass.method(
+                    "onMovementBoundsChanged",
+                    Rect::class.java,
+                    Boolean::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                    wctClass,
+                ),
+            ) { chain ->
+                val rect = chain.args.getOrNull(0) as? Rect
+                val organizer = chain.thisObject
+                if (rect != null && organizer != null) {
+                    runCatching {
+                        val state = organizer.getField("mPipBoundsState")
+                        val display = state?.callMethod("getDisplayBounds") as? Rect
+                        val current = state?.callMethod("getBounds") as? Rect
+                        if (display != null && !display.isEmpty &&
+                            current != null && !current.isEmpty &&
+                            (current.width() > display.width() ||
+                                current.height() > display.height())
+                        ) {
+                            logInfo(
+                                "[pip] onMovementBoundsChanged: keep current " +
+                                    "$current (incoming $rect)"
+                            )
+                            rect.set(current)
+                            // 尺寸钳到屏幕 150%（拖动可能超限）
+                            val maxW = display.width() * 1.5f
+                            val maxH = display.height() * 1.5f
+                            val scale = minOf(
+                                maxW / rect.width().coerceAtLeast(1),
+                                maxH / rect.height().coerceAtLeast(1),
+                                1f,
+                            )
+                            if (scale < 1f) {
+                                rect.right = rect.left + (rect.width() * scale).toInt()
+                                rect.bottom = rect.top + (rect.height() * scale).toInt()
+                                logInfo("[pip] onMovementBoundsChanged: size clamped -> $rect")
+                            }
+                        }
+                    }
+                }
+                chain.proceed()
+            }
+            // 最终边界的唯一漏斗：finishResize(transaction, rect, ...) 会把 rect 通过
+            // WCT.setBounds 应用成任务边界。超屏时在这里直接拦截：
+            // 位置保持当前（松手处），尺寸等比钳到屏幕 150%
+            hook(
+                taskOrganizerClass.method(
+                    "finishResize",
+                    SurfaceControl.Transaction::class.java,
+                    Rect::class.java,
+                    Int::class.javaPrimitiveType!!,
+                    Int::class.javaPrimitiveType!!,
+                ),
+            ) { chain ->
+                val rect = chain.args.getOrNull(1) as? Rect
+                val organizer = chain.thisObject
+                if (rect != null && organizer != null) {
+                    runCatching {
+                        val state = organizer.getField("mPipBoundsState")
+                        val display = state?.callMethod("getDisplayBounds") as? Rect
+                        val current = state?.callMethod("getBounds") as? Rect
+                        if (display != null && !display.isEmpty &&
+                            (rect.width() > display.width() || rect.height() > display.height())
+                        ) {
+                            // 位置：钉在当前（松手位置）
+                            if (current != null && !current.isEmpty) {
+                                rect.offsetTo(current.left, current.top)
+                            }
+                            // 尺寸：等比钳到屏幕 150%
+                            val maxW = display.width() * 1.5f
+                            val maxH = display.height() * 1.5f
+                            val scale = minOf(
+                                maxW / rect.width().coerceAtLeast(1),
+                                maxH / rect.height().coerceAtLeast(1),
+                                1f,
+                            )
+                            if (scale < 1f) {
+                                val newW = (rect.width() * scale).toInt()
+                                val newH = (rect.height() * scale).toInt()
+                                rect.right = rect.left + newW
+                                rect.bottom = rect.top + newH
+                            }
+                            logInfo("[pip] finishResize(funnel): rect -> $rect")
+                        }
+                    }
+                }
+                chain.proceed()
+            }
+            hook(
+                taskOrganizerClass.method(
+                    "scheduleAnimateResizePip",
+                    Rect::class.java,
+                    Int::class.javaPrimitiveType!!,
+                    Int::class.javaPrimitiveType!!,
+                    Consumer::class.java,
+                ),
+                { chain ->
+                    val target = chain.args.getOrNull(0) as? Rect
+                    val organizer = chain.thisObject
+                    if (target != null && organizer != null) {
+                        val state = runCatching { organizer.getField("mPipBoundsState") }.getOrNull()
+                        val display = runCatching { state?.callMethod("getDisplayBounds") as? Rect }.getOrNull()
+                        val current = runCatching { state?.callMethod("getBounds") as? Rect }.getOrNull()
+                        if (display != null && current != null &&
+                            (target.width() > display.width() || target.height() > display.height())
+                        ) {
+                            logInfo(
+                                "[pip] cancel edge-snap(4arg): target=$target -> stay at $current"
+                            )
+                            target.set(current)
+                        }
+                    }
+                    chain.proceed()
+                },
+            )
+            hook(
+                taskOrganizerClass.method(
+                    "scheduleAnimateResizePip",
+                    Rect::class.java,
+                    Rect::class.java,
+                    Int::class.javaPrimitiveType!!,
+                    Float::class.javaPrimitiveType!!,
+                    Consumer::class.java,
+                    Runnable::class.java,
+                ),
+                { chain ->
+                    val source = chain.args.getOrNull(0) as? Rect
+                    val dest = chain.args.getOrNull(1) as? Rect
+                    val organizer = chain.thisObject
+                    if (source != null && dest != null && organizer != null) {
+                        val state = runCatching { organizer.getField("mPipBoundsState") }.getOrNull()
+                        val display = runCatching { state?.callMethod("getDisplayBounds") as? Rect }.getOrNull()
+                        if (display != null &&
+                            (dest.width() > display.width() || dest.height() > display.height())
+                        ) {
+                            logInfo("[pip] cancel edge-snap(6arg): $source -> $dest")
+                            dest.set(source)
+                        }
+                    }
+                    chain.proceed()
+                },
+            )
+            // A. 吸附计算核心短路：applySnapFraction 是静态方法，所有"靠边吸附"最终都走它；
+            //    画中画比可移动区域大（超屏）时直接跳过，保持原位置
+            val snapClass = param.classLoader
+                .findClass("com.android.wm.shell.common.pip.PipSnapAlgorithm")
+            hook(
+                snapClass.method(
+                    "applySnapFraction",
+                    Rect::class.java,
+                    Rect::class.java,
+                    Float::class.javaPrimitiveType!!,
+                ),
+            ) { chain ->
+                val rect = chain.args.getOrNull(0) as? Rect
+                val movement = chain.args.getOrNull(1) as? Rect
+                // 移动区退化（宽或高为 0）= 画中画超过屏幕：跳过吸附；
+                // 正常尺寸时移动区恒为正（屏宽-画中画宽），不受影响
+                if (rect != null && movement != null &&
+                    (movement.width() <= 0 || movement.height() <= 0)
+                ) {
+                    logInfo(
+                        "[pip] applySnapFraction skipped: " +
+                            "rect=${rect.width()}x${rect.height()} " +
+                            "movement=${movement.width()}x${movement.height()}"
+                    )
+                    return@hook null
+                }
+                chain.proceed()
+            }
+            // C. 拖动末端吸附动画短路（两个版本前的形态）
+            val motionClass = param.classLoader
+                .findClass("com.android.wm.shell.pip.phone.PipMotionHelper")
+            hook(
+                motionClass.method(
+                    "movePip",
+                    Rect::class.java,
+                    Boolean::class.javaPrimitiveType!!,
+                ),
+            ) { chain ->
+                val animated = chain.args.getOrNull(1) as? Boolean ?: false
+                val bounds = chain.args.getOrNull(0) as? Rect
+                val motion = chain.thisObject
+                if (animated && bounds != null && motion != null) {
+                    val state = runCatching { motion.getField("mPipBoundsState") }.getOrNull()
+                    val display = runCatching { state?.callMethod("getDisplayBounds") as? Rect }.getOrNull()
+                    if (display != null &&
+                        (bounds.width() > display.width() || bounds.height() > display.height())
+                    ) {
+                        logInfo("[pip] movePip skipped (oversized): $bounds")
+                        return@hook null
+                    }
+                }
+                chain.proceed()
+            }
+            logInfo("[sysui] pip cover full width hook installed")
+        }.onFailure { log("hook pip cover insets failed", it) }
     }
 
     // 相机圆底 92.95dp / 图标 67.07dp 一起缩到 69dp / 34dp，和新增按钮统一
@@ -369,43 +673,6 @@ object TinyKeyguardShortcutHook : BaseHook() {
                 Boolean::class.javaPrimitiveType!!,
             ).invoke(utils, rootImpl, radius.toInt(), false)
         }.onFailure { log("apply window blur failed", it) }
-    }
-
-    // 临时自测：只按下相机（不移动），观察按钮是否淡出
-    private fun hookSelfTest(param: PackageReadyParam) {
-        val panelClass = param.classLoader
-            .findClass("com.android.keyguard.tinyPanel.TinyKeyguardPanelViewControllerImpl")
-        val ctor = panelClass.declaredConstructors.firstOrNull() ?: return
-        ctor.isAccessible = true
-        hook(ctor) { chain ->
-            val result = chain.proceed()
-            val controller = chain.thisObject ?: return@hook result
-            Handler(Looper.getMainLooper()).postDelayed({
-                runCatching { runSelfTest(controller) }.onFailure { log("self test failed", it) }
-            }, 5000L)
-            result
-        }
-    }
-
-    private fun runSelfTest(controller: Any) {
-        val handler = controller.javaClass
-            .getDeclaredField("mTouchHandler")
-            .apply { isAccessible = true }
-            .get(controller) ?: return
-        val intercept = handler.javaClass.getMethod("onInterceptTouchEvent", MotionEvent::class.java)
-        val onTouch = handler.javaClass.getMethod("onTouchEvent", MotionEvent::class.java)
-        val x0 = 171f
-        val y0 = 1221f
-        val now = android.os.SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x0, y0, 0)
-        logInfo("[sysui] selftest camera down only intercept=" + intercept.invoke(handler, down))
-        onTouch.invoke(handler, down)
-        Handler(Looper.getMainLooper()).postDelayed({
-            val up = MotionEvent.obtain(now, now + 3000L, MotionEvent.ACTION_UP, x0, y0, 0)
-            onTouch.invoke(handler, up)
-            up.recycle()
-            down.recycle()
-        }, 3000L)
     }
 
     // 面板：按下落在按钮行内就拦截，后续事件交给我们（与相机同一套管道）

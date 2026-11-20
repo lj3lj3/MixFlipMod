@@ -13,6 +13,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.UserHandle
 import android.provider.Settings
@@ -25,6 +26,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.SurfaceControl
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.ImageView
@@ -34,6 +37,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.net.toUri
 import com.parallelc.mixflipmod.Prefs
+import com.parallelc.mixflipmod.module
 import com.parallelc.mixflipmod.hook.util.after
 import com.parallelc.mixflipmod.hook.util.callMethod
 import com.parallelc.mixflipmod.hook.util.findClass
@@ -48,6 +52,7 @@ import com.parallelc.mixflipmod.hook.util.setField
 import io.github.libxposed.api.XposedInterface.Hooker
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.io.File
+import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.WeakHashMap
 import kotlin.math.abs
@@ -115,6 +120,17 @@ object FlipHomeHook : BaseHook() {
         val showAtRight: Boolean,
     )
 
+    override fun hook(param: PackageReadyParam) {
+        super.hook(param)
+        // 「外屏画中画满宽」开关（SystemUI 分组）同时控制时钟卡不遮挡画中画
+        runCatching {
+            val prefs = module?.getRemotePreferences(Prefs.NAME) ?: return
+            if (prefs.getBoolean(Prefs.SYSTEMUI_PIP_COVER_FULLWIDTH, false)) {
+                hookPipAboveWidgets(param)
+            }
+        }.onFailure { log("hook pip above widgets failed", it) }
+    }
+
     override fun setupHooks(prefKey: String, param: PackageReadyParam) {
         when (prefKey) {
             Prefs.FLIPHOME_NO_START_PAGE -> hookNoStartPage(param)
@@ -125,6 +141,82 @@ object FlipHomeHook : BaseHook() {
             Prefs.WIDGET_IMPORT -> hookWidgetImport(param)
         }
     }
+
+    // 外屏画中画置顶：时钟卡窗口（WatchOverlayGroupView）当前是 SEARCH_BAR 系统层，
+    // 永远盖过画中画的应用窗口；改为 activity 附属子窗口（1003）后，
+    // 它落在桌面之上、画中画任务之下，视频不再被卡片遮挡
+    private var widgetWindowRef: WeakReference<View>? = null
+    private var launcherDecorRef: WeakReference<View>? = null
+
+    // 时钟卡窗口（WatchOverlayGroupView）是 SEARCH_BAR 系统层，永远盖住画中画。
+    // MIUI 的 WMS 禁止添加后改窗口类型，子窗口方案又会因 activity token 未注册而崩溃，
+    // 所以直接动图层：SurfaceControl.Transaction.setRelativeLayer 把时钟卡窗口
+    // 压到桌面主窗口之上、画中画任务之下，无崩溃风险。
+    private fun hookPipAboveWidgets(param: PackageReadyParam) {
+        runCatching {
+            val launcherClass = param.classLoader.findClass("com.miui.fliphome.FlipLauncher")
+            // 缓存桌面主窗口（相对层的锚点）并在焦点变化时重设（WMS 重排后会被覆盖）
+            listOf(
+                launcherClass.method("onResume"),
+                launcherClass.method("onWindowFocusChanged", Boolean::class.javaPrimitiveType!!),
+            ).forEach { target ->
+                hook(target, after { chain, result ->
+                    launcherDecorRef = WeakReference((chain.thisObject as? Activity)?.window?.decorView)
+                    Handler(Looper.getMainLooper()).post { applyWidgetLayer() }
+                    result
+                })
+            }
+            // 时钟卡窗口出现时立即压层
+            val globalClass = param.classLoader.findClass("android.view.WindowManagerGlobal")
+            globalClass.declaredMethods
+                .filter { it.name == "addView" && it.parameterTypes.firstOrNull() == View::class.java }
+                .forEach { method ->
+                    method.isAccessible = true
+                    hook(method, after { chain, result ->
+                        val view = chain.args.getOrNull(0) as? View
+                        if (view?.javaClass?.simpleName == "WatchOverlayGroupView") {
+                            widgetWindowRef = WeakReference(view)
+                            Handler(Looper.getMainLooper()).post { applyWidgetLayer() }
+                        }
+                        result
+                    })
+                }
+            logInfo("[fliphome] pip above widgets hook installed")
+        }.onFailure { log("hook pip above widgets failed", it) }
+    }
+
+    // 把时钟卡窗口的 surface 放到桌面主窗口 surface 之上（仍在画中画任务之下）
+    private fun applyWidgetLayer() {
+        val widget = widgetWindowRef?.get() ?: return
+        val launcher = launcherDecorRef?.get() ?: return
+        runCatching {
+            val widgetSc = viewRootImpl(widget)?.let { root ->
+                root.javaClass.getMethod("getSurfaceControl").invoke(root) as? SurfaceControl
+            } ?: return@runCatching
+            val launcherSc = viewRootImpl(launcher)?.let { root ->
+                root.javaClass.getMethod("getSurfaceControl").invoke(root) as? SurfaceControl
+            } ?: return@runCatching
+            // setRelativeLayer 是隐藏 API，反射调用：时钟卡 surface 放到桌面 surface 之上
+            val transaction = SurfaceControl.Transaction()
+            SurfaceControl.Transaction::class.java
+                .getMethod(
+                    "setRelativeLayer",
+                    SurfaceControl::class.java,
+                    SurfaceControl::class.java,
+                    Int::class.javaPrimitiveType!!,
+                )
+                .invoke(transaction, widgetSc, launcherSc, 1)
+            transaction.apply()
+            logInfo("[fliphome] widget window layer set above launcher")
+        }.onFailure { log("apply widget layer failed", it) }
+    }
+
+    private fun viewRootImpl(view: View): Any? = runCatching {
+        View::class.java
+            .getDeclaredMethod("getViewRootImpl")
+            .apply { isAccessible = true }
+            .invoke(view)
+    }.getOrNull()
 
     private fun hookNoStartPage(param: PackageReadyParam) {
         val cls = param.classLoader.findClass("com.miui.fliphome.utils.PerformLaunchAction")
