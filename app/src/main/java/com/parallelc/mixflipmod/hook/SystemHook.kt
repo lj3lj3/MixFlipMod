@@ -44,6 +44,7 @@ object SystemHook {
         safeHook("[android] ${Prefs.SYSTEM_FLIP_HIDE_STATUS_BAR}") { hookHideStatusBarOnFlip(param) }
         safeHook("[android] ${Prefs.SYSTEM_FLIP_LETTERBOX_BLACK}") { hookFlipLetterboxColor(param) }
         safeHook("[android] ${Prefs.SYSTEM_FLIP_IME_INSETS_FIX}") { hookFlipImeInsetsFix(param) }
+        safeHook("[android] ${Prefs.SYSTEMUI_PIP_COVER_FULLWIDTH}") { hookPipCutoutInsets(param) }
         safeHook("[android] ${Prefs.SYSTEM_GBOARD_CUTOUT_FIX}") {
             GboardWindowHook.hook(param) { systemGboardCutoutFixEnabled }
         }
@@ -68,6 +69,7 @@ object SystemHook {
         hideStatusBarEnabled = prefs.getBoolean(Prefs.SYSTEM_FLIP_HIDE_STATUS_BAR, false)
         systemFlipImeInsetsFixEnabled = prefs.getBoolean(Prefs.SYSTEM_FLIP_IME_INSETS_FIX, false)
         systemGboardCutoutFixEnabled = prefs.getBoolean(Prefs.SYSTEM_GBOARD_CUTOUT_FIX, false)
+        systemPipCoverEnabled = prefs.getBoolean(Prefs.SYSTEMUI_PIP_COVER_FULLWIDTH, false)
         flipInputMethodPackageCache = normalizeFlipInputMethodPackage(
             prefs.getString(Prefs.SYSTEM_FLIP_IME_PKG, Prefs.DEFAULT_FLIP_IME_PKG)
         )
@@ -105,6 +107,9 @@ object SystemHook {
             }
             key == Prefs.SYSTEM_GBOARD_CUTOUT_FIX -> {
                 systemGboardCutoutFixEnabled = prefs.getBoolean(key, false)
+            }
+            key == Prefs.SYSTEMUI_PIP_COVER_FULLWIDTH -> {
+                systemPipCoverEnabled = prefs.getBoolean(key, false)
             }
             key == Prefs.SYSTEM_FLIP_IME_PKG -> {
                 flipInputMethodPackageCache = normalizeFlipInputMethodPackage(
@@ -680,6 +685,58 @@ object SystemHook {
         }
     }
 
+    private fun hookPipCutoutInsets(param: SystemServerStartingParam) {
+        val loader = param.classLoader
+        val windowClass = loader.findClass("com.android.server.wm.WindowState")
+        val taskClass = loader.findClass("com.android.server.wm.Task")
+        val displayClass = loader.findClass("com.android.server.wm.DisplayContent")
+        val stateClass = loader.findClass("android.view.InsetsState")
+        val sizeCompatClass = loader.findClass("android.sizecompat.MiuiAppSizeCompatModeStub")
+        val getSizeCompat = sizeCompatClass.method("get")
+        val getTask = windowClass.method("getTask")
+        val isPinned = taskClass.method("inPinnedWindowingMode")
+        val getDisplayId = windowClass.method("getDisplayId")
+        val getDisplayContent = windowClass.method("getDisplayContent")
+        val getDisplayInfo = displayClass.method("getDisplayInfo")
+        val fillState = windowClass.method("fillInsetsState", stateClass, Boolean::class.javaPrimitiveType!!)
+        val compatState = windowClass.method("getCompatInsetsState")
+        var failureLogged = false
+
+        module!!.deoptimize(fillState)
+        hook(compatState, after { chain, result ->
+            if (!systemPipCoverEnabled || result == null) return@after result
+            runCatching {
+                val window = chain.thisObject ?: return@runCatching result
+                val attrs = window.getField("mAttrs") as? WindowManager.LayoutParams
+                    ?: return@runCatching result
+                if (attrs.type !in APP_WINDOW_TYPE_RANGE ||
+                    getDisplayId.invoke(window) != Display.DEFAULT_DISPLAY
+                ) return@runCatching result
+                val task = getTask.invoke(window) ?: return@runCatching result
+                if (isPinned.invoke(task) != true) return@runCatching result
+                val display = getDisplayContent.invoke(window) ?: return@runCatching result
+                val info = getDisplayInfo.invoke(display) ?: return@runCatching result
+                val width = info.getField("logicalWidth") as? Int ?: return@runCatching result
+                val height = info.getField("logicalHeight") as? Int ?: return@runCatching result
+                val folded = getSizeCompat.invoke(null)?.callMethod("isFlipFolded") == true
+                if (!PipCutoutInsets.shouldStrip(
+                        systemPipCoverEnabled, folded, Display.DEFAULT_DISPLAY,
+                        attrs.type, true, width, height,
+                    )
+                ) return@runCatching result
+                // 只清客户端副本，不改任务边界、显示原始 InsetsState 或输入坐标。
+                PipCutoutInsets.withoutCutout(result)
+            }.getOrElse {
+                if (!failureLogged) {
+                    failureLogged = true
+                    log("PIP cover cutout insets failed", it)
+                }
+                result
+            }
+        })
+        logInfo("[android] PIP cover cutout insets hook installed")
+    }
+
     // Xiaomi consumes DisplayCutout in size-compat windows, but leaves its InsetsSource.
     // At ROTATION_180 the scaled left source overlaps the unscaled window origin.
     // Visible insets then contain a left inset absent from content insets, triggering
@@ -883,6 +940,8 @@ object SystemHook {
     private var systemFlipImeInsetsFixEnabled = false
     @Volatile
     private var systemGboardCutoutFixEnabled = false
+    @Volatile
+    private var systemPipCoverEnabled = false
     @Volatile
     private var flipInputMethodPackageCache = Prefs.DEFAULT_FLIP_IME_PKG
     @Volatile

@@ -5,6 +5,7 @@ import com.parallelc.mixflipmod.hook.FlipHomeSelectableAppsHook
 import com.parallelc.mixflipmod.hook.GboardHook
 import com.parallelc.mixflipmod.hook.HideOuterHook
 import com.parallelc.mixflipmod.hook.PersonalAssistantHook
+import com.parallelc.mixflipmod.hook.PipAppHook
 import com.parallelc.mixflipmod.hook.QuickSearchBoxHook
 import com.parallelc.mixflipmod.hook.TinyKeyguardShortcutHook
 import com.parallelc.mixflipmod.hook.SogouHook
@@ -55,6 +56,7 @@ class Main : XposedModule() {
         // 直接跳过等下一次有效回调；同一包只安装一次，避免 hook 重复堆叠
         if (!param.classLoader.hasDexElements()) return
         if (!readyPackages.add(param.packageName)) return
+        if (param.packageName == PipAppHook.PACKAGE) PipAppHook.hook(param)
         if (param.packageName == GboardHook.PACKAGE) GboardHook.hook(param)
         if (param.packageName == FlipHomeSelectableAppsHook.PACKAGE) FlipHomeSelectableAppsHook.hook(param)
         hooks.filter { param.packageName in it.targetPackages }.forEach { it.hook(param) }

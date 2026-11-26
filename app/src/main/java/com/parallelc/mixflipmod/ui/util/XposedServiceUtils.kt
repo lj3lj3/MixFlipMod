@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.parallelc.mixflipmod.Prefs
 import com.parallelc.mixflipmod.hook.GboardHook
+import com.parallelc.mixflipmod.hook.PipAppHook
 import com.parallelc.mixflipmod.model.AppConfig
 import com.parallelc.mixflipmod.model.PrefSpec
 import com.parallelc.mixflipmod.model.appConfigs
@@ -80,8 +81,17 @@ fun checkScopes(service: XposedService?, scopePackages: List<String>, enabled: B
     requestMissingScopes(service, scopePackages + extraScopes(service.getRemotePreferences(Prefs.NAME)))
 }
 
-private fun extraScopes(prefs: SharedPreferences): List<String> =
-    if (prefs.getBoolean(Prefs.SYSTEM_GBOARD_CUTOUT_FIX, false)) listOf("system", GboardHook.PACKAGE) else emptyList()
+private fun extraScopes(prefs: SharedPreferences): List<String> = buildList {
+    if (prefs.getBoolean(Prefs.SYSTEM_GBOARD_CUTOUT_FIX, false)) {
+        add("system")
+        add(GboardHook.PACKAGE)
+    }
+    if (prefs.getBoolean(Prefs.SYSTEMUI_PIP_COVER_FULLWIDTH, false)) {
+        add("system")
+        add("com.miui.fliphome")
+        add(PipAppHook.PACKAGE)
+    }
+}
 
 private fun requestMissingScopes(service: XposedService, packages: List<String>) {
     val scope = service.scope
