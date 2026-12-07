@@ -125,6 +125,7 @@ object FlipHomeHook : BaseHook() {
         when (prefKey) {
             Prefs.FLIPHOME_NO_START_PAGE -> hookNoStartPage(param)
             Prefs.FLIPHOME_DOUBLE_TAP_LOCK -> hookDoubleTapLock(param)
+            Prefs.FLIPHOME_HIDE_CLOCK_IN_PIP -> PipClockHook.install(param.classLoader)
             Prefs.FLIPHOME_RECENTS_STYLE -> hookRecentsStyle(param)
             Prefs.FLIPHOME_RECENTS_LONG_PRESS_MENU -> hookRecentsLongPressMenu(param)
             Prefs.FLIPHOME_APP_LONG_PRESS_MENU -> hookAppLongPressMenu(param)

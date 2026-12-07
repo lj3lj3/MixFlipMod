@@ -177,6 +177,11 @@ private val flipHomeConfig = AppConfig(
             R.string.pref_fliphome_double_tap_lock,
             R.string.pref_fliphome_double_tap_lock_summary,
         ),
+        PrefSpec.Switch(
+            Prefs.FLIPHOME_HIDE_CLOCK_IN_PIP,
+            R.string.pref_fliphome_hide_clock_in_pip,
+            R.string.pref_fliphome_hide_clock_in_pip_summary,
+        ),
         PrefSpec.OptionSelect(
             Prefs.FLIPHOME_RECENTS_STYLE,
             R.string.pref_fliphome_recents_style,

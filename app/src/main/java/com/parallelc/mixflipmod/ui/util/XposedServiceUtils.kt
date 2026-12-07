@@ -88,7 +88,6 @@ private fun extraScopes(prefs: SharedPreferences): List<String> = buildList {
     }
     if (prefs.getBoolean(Prefs.SYSTEMUI_PIP_COVER_FULLWIDTH, false)) {
         add("system")
-        add("com.miui.fliphome")
         add(PipAppHook.PACKAGE)
     }
 }

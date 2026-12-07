@@ -25,6 +25,7 @@ object Prefs {
     // com.miui.fliphome
     const val FLIPHOME_NO_START_PAGE   = "fliphome_no_start_page"
     const val FLIPHOME_DOUBLE_TAP_LOCK = "fliphome_double_tap_lock"
+    const val FLIPHOME_HIDE_CLOCK_IN_PIP = "fliphome_hide_clock_in_pip"
     const val QSB_SEARCH_KEY_OPEN_FIRST = "qsb_search_key_open_first"
     const val QSB_SEARCH_DEFAULT_BROWSER = "qsb_search_default_browser"
     const val QSB_SEARCH_ENGINE_ENABLED = "qsb_search_engine_enabled"
