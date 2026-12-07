@@ -20,6 +20,7 @@ import com.parallelc.mixflipmod.Prefs.FlipScreenMode
 import com.parallelc.mixflipmod.hook.util.after
 import com.parallelc.mixflipmod.hook.util.callMethod
 import com.parallelc.mixflipmod.hook.util.createDexKitBridge
+import com.parallelc.mixflipmod.hook.util.field
 import com.parallelc.mixflipmod.hook.util.logInfo
 import com.parallelc.mixflipmod.hook.util.findClass
 import com.parallelc.mixflipmod.hook.util.getField
@@ -372,6 +373,15 @@ object SystemHook {
     private fun hookHideStatusBarOnFlip(param: SystemServerStartingParam) {
         val windowState = param.classLoader.findClass("com.android.server.wm.WindowState")
         val insetsPolicy = param.classLoader.findClass("com.android.server.wm.InsetsPolicy")
+        // OS4 将临时显示与永久显示、隐藏拆开，hideSystemBars/showSystemBars 仍操作临时显示目标。
+        val showingTransientTarget = runCatching { insetsPolicy.field("mShowingTransientControlTarget") }.getOrNull()
+        val transientTarget = showingTransientTarget ?: insetsPolicy.field("mTransientControlTarget")
+        val focusedWindow = insetsPolicy.field("mFocusedWin")
+        val displayContent = param.classLoader.findClass("com.android.server.wm.DisplayContent")
+        val getInsetsPolicy = displayContent.method("getInsetsPolicy")
+
+        fun ownsHiddenStatusBar(policy: Any, target: Any?): Boolean =
+            target != null && target === transientTarget.get(policy) && shouldHideStatusBar(focusedWindow.get(policy))
 
         // WindowState 侧字段归一：mRequestedVisibleTypes 全部写入点只有 3 个（构造器初始
         // defaultVisible、单参与双参 setRequestedVisibleTypes），归一保证 topAppHidesSystemBar、
@@ -403,15 +413,14 @@ object SystemHook {
         module!!.deoptimize(statusControlTargetInner)
         hook(statusControlTargetInner) { chain ->
             if (!shouldHideStatusBar(chain.args[0])) return@hook chain.proceed()
-            chain.thisObject?.getField("mTransientControlTarget") ?: chain.proceed()
+            // OS4 用虚拟目标跟踪临时显示及收回；实际目标接管时保留原生虚拟目标。
+            if (showingTransientTarget != null && chain.args[1] == true) return@hook chain.proceed()
+            chain.thisObject?.let(transientTarget::get) ?: chain.proceed()
         }
 
-        // 服务端接管期间的隐藏/peek 语义全部落在具体类的调用点上（ControlTarget 完全继承
-        // InsetsControlTarget 的接口默认方法，对默认方法的 hook 实测不被分发路径命中：
-        // mInitiallyVisible=true、source visible=true 均为实证），一律以
-        // 「provider 的 controlTarget 是服务端 ControlTarget 实例」作为门控，
-        // 该状态只会在 getStatusControlTargetInner 命中后出现，无需再回查焦点窗口。
+        // OS4 的三个服务端目标同属 ControlTarget，只干预当前外屏策略的临时显示目标。
         val insetsSourceProvider = param.classLoader.findClass("com.android.server.wm.InsetsSourceProvider")
+        val providerDisplay = insetsSourceProvider.field("mDisplayContent")
         val insetsTargetClass = param.classLoader.findClass("com.android.server.wm.InsetsTarget")
         val imeTrackerToken = param.classLoader.findClass($$"android.view.inputmethod.ImeTracker$Token")
         val displayPolicy = param.classLoader.findClass("com.android.server.wm.DisplayPolicy")
@@ -428,7 +437,9 @@ object SystemHook {
                 ?: return@hook chain.proceed()
             if (type and statusBarTypeBit == 0) return@hook chain.proceed()
             val controlTarget = runCatching { provider.getField("mControlTarget") }.getOrNull()
-            if (!isServerStatusBarControlTarget(controlTarget)) return@hook chain.proceed()
+            val policy = providerDisplay.get(provider)?.let { getInsetsPolicy.invoke(it) }
+                ?: return@hook chain.proceed()
+            if (!ownsHiddenStatusBar(policy, controlTarget)) return@hook chain.proceed()
             val clientVisible = provider.getField("mClientVisible") as? Boolean
                 ?: return@hook chain.proceed()
             if (clientVisible) {
@@ -439,9 +450,7 @@ object SystemHook {
             }
         }
 
-        // 下拉 peek：ControlTarget 继承的 canShowTransient 默认 false 会让原生流程走
-        // showInsets 空操作分支（完全静默），这里在 statusBars 控制权已归服务端时
-        // 直接复刻原生 transient 分支（SHOW_TYPES_FOR_SWIPE 等价位）
+        // 兼容旧版控制目标不支持 canShowTransient 的情况，在状态栏处下拉时直接请求短暂显示。
         val requestTransientBars =
             displayPolicy.method("requestTransientBars", windowState, Boolean::class.javaPrimitiveType!!)
         module!!.deoptimize(requestTransientBars)
@@ -450,11 +459,13 @@ object SystemHook {
             val policy = chain.thisObject ?: return@hook chain.proceed()
             val provider = runCatching { swipeTarget.callMethod("getControllableInsetProvider") }.getOrNull()
                 ?: return@hook chain.proceed()
+            val source = provider.callMethod("getSource") ?: return@hook chain.proceed()
+            if (source.callMethod("getType") != statusBarTypeBit) return@hook chain.proceed()
             val controlTarget = runCatching { provider.callMethod("getControlTarget") }.getOrNull()
-            if (!isServerStatusBarControlTarget(controlTarget)) return@hook chain.proceed()
-            val displayContent = policy.getField("mDisplayContent")
-            val insetsPolicyInstance = displayContent?.callMethod("getInsetsPolicy")
-            insetsPolicyInstance?.callMethod("showTransient", transientShowTypes, chain.args[1])
+            val insetsPolicyInstance = policy.getField("mDisplayContent")?.let { getInsetsPolicy.invoke(it) }
+                ?: return@hook chain.proceed()
+            if (!ownsHiddenStatusBar(insetsPolicyInstance, controlTarget)) return@hook chain.proceed()
+            insetsPolicyInstance.callMethod("showTransient", transientShowTypes, chain.args[1])
         }
 
         // control 移交/回收后驱动服务端 controller 收回 leash；
@@ -494,18 +505,20 @@ object SystemHook {
         )
         module!!.deoptimize(showTransient)
         hook(showTransient) { chain ->
-            if (!hideStatusBarFocused) return@hook chain.proceed()
+            val policy = chain.thisObject ?: return@hook chain.proceed()
+            val types = chain.args[0] as Int
+            if (types and statusBarTypeBit == 0 || !shouldHideStatusBar(focusedWindow.get(policy))) {
+                return@hook chain.proceed()
+            }
             runCatching {
-                val target = chain.thisObject?.getField("mTransientControlTarget")
-                val controller = target?.getField("mInsetsController")
-                controller?.callMethod("show", statusBarTypeBit)
+                policy.callMethod("showSystemBars", statusBarTypeBit)
             }.onFailure { log("full screen transient show failed", it) }
             chain.proceed()
         }
 
         hookTransientStubInterceptor(param)
 
-        logInfo("[android] full screen immersive status bars hook installed")
+        logInfo("[android] external status bar hook installed: controlTarget=${transientTarget.name}")
     }
 
     // MIUI InputManagerServiceStubImpl 在折叠外屏拦截 WMS transient 请求（导致短滑无 peek），
@@ -569,15 +582,6 @@ object SystemHook {
         if (!hide) restoreStrippedStatusBarWindows()
     }
 
-
-    // FULL_SCREEN 应用的 statusBars 控制权在服务端：常态是 InsetsPolicy$ControlTarget，
-    // getStatusControlTargetInner 改成 mTransientControlTarget 后则落在 InsetsPolicy$TransientControlTarget，
-    // 两者都算服务端目标，否则按 exact class 判定的 gate 在稳态下永不命中
-    private fun isServerStatusBarControlTarget(controlTarget: Any?): Boolean {
-        val className = controlTarget?.javaClass?.simpleName ?: return false
-        if (className == "ControlTarget") return true
-        return hideStatusBarFocused && className == "TransientControlTarget"
-    }
 
     // 折叠判定的权威来源：折起时默认显示是外屏 1208x1392（高宽比 1.15），展开是内屏 1224x2912（2.38），
     // 按短边 1.6 倍阈值区分。MiuiAppSizeCompatModeStub#isFlipFolded 在开机未解锁时会一直返回 false，
