@@ -7,6 +7,7 @@ object Prefs {
     const val SYSTEM_COMPAT_CONFIG     = "system_compat_config"
     const val SYSTEM_FLIP_CONTINUITY   = "system_flip_continuity"
     const val SYSTEMUI_TINY_LOCK_SHORTCUTS = "systemui_tiny_lock_shortcuts"
+    const val SYSTEMUI_TINY_LOCK_GLASS = "systemui_tiny_lock_glass"
     const val SYSTEMUI_PIP_COVER_FULLWIDTH = "systemui_pip_cover_fullwidth"
     const val SYSTEM_FLIP_SCREEN_MODE  = "system_flip_screen_mode"
     const val SYSTEM_FLIP_HIDE_STATUS_BAR = "system_flip_hide_status_bar"

@@ -48,6 +48,8 @@
     <string name="pref_fliphome_hide_clock_in_pip_summary">外屏播放画中画时暂时隐藏时钟卡，退出画中画后自动恢复。切换开关后需重启外屏桌面</string>
     <string name="pref_systemui_tiny_lock_shortcuts">外屏锁屏快捷按钮</string>
     <string name="pref_systemui_tiny_lock_shortcuts_summary">在锁屏相机按钮右侧增加手电筒、静音、电话三个按钮，支持轻点与上滑触发。开关后需重启 SystemUI</string>
+    <string name="pref_systemui_tiny_lock_glass">外屏锁屏开启 Liquid Glass</string>
+    <string name="pref_systemui_tiny_lock_glass_summary">为外屏经典时钟的数字和锁屏快捷键圆底启用原生玻璃效果。切换开关后需重启 SystemUI</string>
     <string name="pref_systemui_pip_cover_fullwidth">外屏画中画解除限制</string>
     <string name="pref_systemui_pip_cover_fullwidth_summary" formatted="false">外屏视频画中画默认保持系统小窗大小，手动最高可放大到 200%，支持自由拖动，超屏时不自动收纳。Morphe 黑边修复需授权播放器作用域并重新打开播放器。开关后需重新加载系统框架和 SystemUI</string>
     <string name="pref_system_flip_hide_status_bar">外屏隐藏状态栏</string>

@@ -149,6 +149,11 @@ private val systemUiConfig = AppConfig(
             R.string.pref_systemui_tiny_lock_shortcuts_summary,
         ),
         PrefSpec.Switch(
+            Prefs.SYSTEMUI_TINY_LOCK_GLASS,
+            R.string.pref_systemui_tiny_lock_glass,
+            R.string.pref_systemui_tiny_lock_glass_summary,
+        ),
+        PrefSpec.Switch(
             Prefs.SYSTEMUI_PIP_COVER_FULLWIDTH,
             R.string.pref_systemui_pip_cover_fullwidth,
             R.string.pref_systemui_pip_cover_fullwidth_summary,

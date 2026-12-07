@@ -43,6 +43,7 @@ object SystemUIHook : BaseHook() {
             Prefs.SYSUI_CONTROL_CENTER -> hookControlCenter(param)
             Prefs.SYSUI_STATUS_BAR_ICON -> hookStatusBarIcon(param)
             Prefs.SYSUI_STATUS_BAR_CLOCK -> hookStatusBarClock(param)
+            Prefs.SYSTEMUI_TINY_LOCK_GLASS -> TinyKeyguardGlassHook.install(param.classLoader)
         }
     }
 

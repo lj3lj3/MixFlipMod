@@ -65,7 +65,7 @@ import kotlin.math.min
 object TinyKeyguardShortcutHook : BaseHook() {
     override val targetPackages = listOf("com.android.systemui")
 
-    private const val TAG_SHORTCUT_ROW = "mixflipmod_lock_shortcuts"
+    internal const val TAG_SHORTCUT_ROW = "mixflipmod_lock_shortcuts"
 
     // 整行宽度对齐通知列表（tiny_keyguard_notif_list_width = 248.85dp）：18 + 69×3 + 12×2 = 249dp
     private const val BUTTON_SIZE_DP = 69f
@@ -106,6 +106,7 @@ object TinyKeyguardShortcutHook : BaseHook() {
     private var overlay: FrameLayout? = null
     private var overlayContainer: FrameLayout? = null
     private var overlayWm: WindowManager? = null
+    private var glassAnimation: TinyKeyguardGlassHook.ShortcutAnimation? = null
     private var overlayStartCenterX = 0f
     private var overlayStartCenterY = 0f
 
@@ -932,6 +933,7 @@ object TinyKeyguardShortcutHook : BaseHook() {
     // ---------- 拖动流程 ----------
 
     private fun startDrag(button: View, event: MotionEvent) {
+        removeOverlayNow()
         activeButton = button
         activeIcon = (button as? ViewGroup)?.getChildAt(0)
         armed = false
@@ -964,7 +966,7 @@ object TinyKeyguardShortcutHook : BaseHook() {
         updateOverlayIconPosition(centerX, centerY)
         // 与相机一致：位移/270 施加窗口模糊
         lastBlurRatio = (moveDistance / 270f).coerceIn(0f, 1f)
-        applyWindowBlur(overlay ?: return true, lastBlurRatio)
+        overlay?.let { applyWindowBlur(it, lastBlurRatio) }
 
         if (per >= 0.6f && !armed) {
             armed = true
@@ -994,7 +996,7 @@ object TinyKeyguardShortcutHook : BaseHook() {
         activeAnimator = null
         activeAnimPer = 0f
         setSiblingsVisible(target, true)
-        target.animate().alpha(1f).setDuration(120L).start()
+        if (glassAnimation == null) target.animate().alpha(1f).setDuration(120L).start()
         if (reached) {
             fireWithOverlay(target)
         } else {
@@ -1010,7 +1012,7 @@ object TinyKeyguardShortcutHook : BaseHook() {
         activeAnimator = null
         activeAnimPer = 0f
         setSiblingsVisible(button, true)
-        button.animate().alpha(1f).setDuration(120L).start()
+        if (glassAnimation == null) button.animate().alpha(1f).setDuration(120L).start()
         springBackOverlay(button)
         return true
     }
@@ -1019,14 +1021,14 @@ object TinyKeyguardShortcutHook : BaseHook() {
     private fun fireWithOverlay(button: View) {
         val overlay = overlay
         val container = overlayContainer
-        if (overlay == null || container == null) {
+        val maxDim = glassAnimation?.screenSpan ?: overlay?.let { maxOf(it.width, it.height) }
+        if (maxDim == null || container == null) {
             dismissDragOverlay()
             performAction(button)
             return
         }
         val density = container.resources.displayMetrics.density
         val baseSize = (BUTTON_SIZE_DP * density).coerceAtLeast(1f)
-        val maxDim = maxOf(overlay.width, overlay.height).toFloat()
         val fullScale = (maxDim * 1.5f / baseSize).coerceAtLeast(4f)
         container.animate()
             .scaleX(fullScale)
@@ -1042,6 +1044,10 @@ object TinyKeyguardShortcutHook : BaseHook() {
 
     // 未过半松手：图标沿原路慢慢回弹（250ms 过冲曲线），与相机 startActiveAnim(→0) 一致
     private fun springBackOverlay(button: View) {
+        glassAnimation?.let { animation ->
+            animation.springBack(overlayStartCenterX, overlayStartCenterY, ::dismissDragOverlay)
+            return
+        }
         val container = overlayContainer
         if (container == null) {
             dismissDragOverlay()
@@ -1067,9 +1073,7 @@ object TinyKeyguardShortcutHook : BaseHook() {
     // ---------- 覆盖窗口 ----------
 
     private fun showDragOverlay(button: View) {
-        removeOverlayNow()
         val context = button.context ?: return
-        val wm = context.getSystemService(WindowManager::class.java) ?: return
         val density = context.resources.displayMetrics.density
         val iconSize = (ICON_SIZE_DP * density).toInt()
 
@@ -1081,6 +1085,13 @@ object TinyKeyguardShortcutHook : BaseHook() {
         overlayStartCenterY = centerY
 
         val sourceIcon = activeIcon as? ImageView
+        if (sourceIcon != null) TinyKeyguardGlassHook.animateShortcut(button, sourceIcon)?.let { animation ->
+            glassAnimation = animation
+            overlayContainer = animation.container
+            animation.position(centerX, centerY)
+            return
+        }
+        val wm = context.getSystemService(WindowManager::class.java) ?: return
         val container = FrameLayout(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -1137,6 +1148,10 @@ object TinyKeyguardShortcutHook : BaseHook() {
     }
 
     private fun updateOverlayIconPosition(centerX: Float, centerY: Float) {
+        glassAnimation?.let { animation ->
+            animation.position(centerX, centerY)
+            return
+        }
         val container = overlayContainer ?: return
         val half = (BUTTON_SIZE_DP * container.resources.displayMetrics.density) / 2f
         container.layoutParams = (container.layoutParams as FrameLayout.LayoutParams).apply {
@@ -1169,6 +1184,7 @@ object TinyKeyguardShortcutHook : BaseHook() {
     }
 
     private fun removeOverlayNow() {
+        overlayContainer?.animate()?.cancel()
         blurAnimator?.cancel()
         blurAnimator = null
         val overlay = overlay
@@ -1180,6 +1196,8 @@ object TinyKeyguardShortcutHook : BaseHook() {
     }
 
     private fun clearOverlayRefs() {
+        glassAnimation?.close()
+        glassAnimation = null
         blurAnimator = null
         overlay = null
         overlayContainer = null
