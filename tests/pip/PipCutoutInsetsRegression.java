@@ -94,8 +94,10 @@ public final class PipCutoutInsetsRegression {
                 "disabled feature preserves native insets");
         check(!PipCutoutInsets.shouldStrip(true, false, 0, 1, true, 1208, 1392),
                 "unfolded state preserves native insets");
-        check(!PipCutoutInsets.shouldStrip(true, true, 1, 1, true, 1208, 1392),
-                "nondefault display is excluded");
+        check(PipCutoutInsets.shouldStrip(true, true, 1, 1, true, 1208, 1392),
+                "OS4 outer display id 1 is targeted");
+        check(!PipCutoutInsets.shouldStrip(true, true, -1, 1, true, 1208, 1392),
+                "invalid display is excluded");
         check(!PipCutoutInsets.shouldStrip(true, true, 0, 1, false, 1208, 1392),
                 "normal and fullscreen tasks are excluded");
         check(!PipCutoutInsets.shouldStrip(true, true, 0, 2011, true, 1208, 1392),

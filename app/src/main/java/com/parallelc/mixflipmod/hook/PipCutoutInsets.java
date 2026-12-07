@@ -13,10 +13,16 @@ final class PipCutoutInsets {
 
     static boolean shouldStrip(boolean enabled, boolean folded, int displayId,
             int windowType, boolean pinnedTask, int displayWidth, int displayHeight) {
-        return enabled && folded && displayId == 0 && pinnedTask
+        // OS4 把外屏分配为 displayId=1；改用合盖状态与显示几何判定，不再硬编码默认屏。
+        return enabled && folded && displayId >= 0 && pinnedTask
                 && windowType >= WindowManager.LayoutParams.TYPE_BASE_APPLICATION
                 && windowType <= WindowManager.LayoutParams.TYPE_DRAWN_APPLICATION
-                && displayWidth > 0 && displayHeight > 0
+                && isCoverDisplay(displayWidth, displayHeight);
+    }
+
+    /** 外屏近似方形，内屏细长；用几何判定而非硬编码 displayId。 */
+    static boolean isCoverDisplay(int displayWidth, int displayHeight) {
+        return displayWidth > 0 && displayHeight > 0
                 && Math.min(displayWidth, displayHeight)
                 / (float) Math.max(displayWidth, displayHeight) > 0.7f;
     }

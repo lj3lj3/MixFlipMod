@@ -709,9 +709,8 @@ object SystemHook {
                 val window = chain.thisObject ?: return@runCatching result
                 val attrs = window.getField("mAttrs") as? WindowManager.LayoutParams
                     ?: return@runCatching result
-                if (attrs.type !in APP_WINDOW_TYPE_RANGE ||
-                    getDisplayId.invoke(window) != Display.DEFAULT_DISPLAY
-                ) return@runCatching result
+                if (attrs.type !in APP_WINDOW_TYPE_RANGE) return@runCatching result
+                val displayId = getDisplayId.invoke(window) as? Int ?: return@runCatching result
                 val task = getTask.invoke(window) ?: return@runCatching result
                 if (isPinned.invoke(task) != true) return@runCatching result
                 val display = getDisplayContent.invoke(window) ?: return@runCatching result
@@ -720,7 +719,7 @@ object SystemHook {
                 val height = info.getField("logicalHeight") as? Int ?: return@runCatching result
                 val folded = getSizeCompat.invoke(null)?.callMethod("isFlipFolded") == true
                 if (!PipCutoutInsets.shouldStrip(
-                        systemPipCoverEnabled, folded, Display.DEFAULT_DISPLAY,
+                        systemPipCoverEnabled, folded, displayId,
                         attrs.type, true, width, height,
                     )
                 ) return@runCatching result

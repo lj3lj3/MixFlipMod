@@ -46,11 +46,18 @@ internal object PipAppHook {
 
             val loader = param.classLoader
             val rootClass = loader.findClass("android.view.ViewRootImpl")
+            fun Class<*>.optional(name: String, vararg types: Class<*>): java.lang.reflect.Method? =
+                runCatching { method(name, *types) }.getOrNull()
             val getRootInsets = rootClass.method("getWindowInsets", Boolean::class.javaPrimitiveType!!)
             val getConfiguration = rootClass.method("getConfiguration")
             val getCutout = WindowInsets::class.java.method("getDisplayCutout")
             val cutoutStub = loader.findClass("android.view.DisplayCutoutStub")
             val getCutoutStub = cutoutStub.method("get")
+            // OS4 把 performTraversals 改为 (J)，旧版为无参；两者都存在时都取消内联。
+            val traversalMethods = listOfNotNull(
+                rootClass.optional("performTraversals"),
+                rootClass.optional("performTraversals", Long::class.javaPrimitiveType!!),
+            )
             val failures = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             var fallbackLogged = false
             var windowScopeLogged = false
@@ -65,7 +72,7 @@ internal object PipAppHook {
                     ?: return@runCatching false
                 if (attrs.type !in 1..4) return@runCatching false
                 val display = root.getField("mDisplay") as? Display ?: return@runCatching false
-                if (display.displayId != Display.DEFAULT_DISPLAY) return@runCatching false
+                if (display.displayId < 0) return@runCatching false
                 val config = getConfiguration.invoke(root) as? Configuration ?: return@runCatching false
                 val windowConfig = config.getField("windowConfiguration") ?: return@runCatching false
                 if (windowConfig.callMethod("getWindowingMode") != 2) return@runCatching false
@@ -87,7 +94,7 @@ internal object PipAppHook {
             fun refreshInsets(root: Any) {
                 if (!enabled) return
                 val view = root.getField("mView") as? View ?: return
-                if (!view.isAttachedToWindow || view.display?.displayId != Display.DEFAULT_DISPLAY ||
+                if (!view.isAttachedToWindow || (view.display?.displayId ?: -1) < 0 ||
                     !pendingRefreshes.add(root)
                 ) return
                 if (!view.post {
@@ -106,7 +113,9 @@ internal object PipAppHook {
 
             module!!.deoptimize(View::class.java.method("getRootWindowInsets"))
             module!!.deoptimize(rootClass.method("dispatchApplyInsets", View::class.java))
-            module!!.deoptimize(rootClass.method("performTraversals"))
+            traversalMethods.forEach { traversal ->
+                safeHook("[pip app] deoptimize traversal") { module!!.deoptimize(traversal) }
+            }
             hook(Activity::class.java.method(
                 "dispatchPictureInPictureModeChanged", Boolean::class.javaPrimitiveType!!,
                 Configuration::class.java,
