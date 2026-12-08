@@ -7,6 +7,7 @@ import com.parallelc.mixflipmod.hook.HideOuterHook
 import com.parallelc.mixflipmod.hook.PersonalAssistantHook
 import com.parallelc.mixflipmod.hook.PipAppHook
 import com.parallelc.mixflipmod.hook.QuickSearchBoxHook
+import com.parallelc.mixflipmod.hook.SmsMuteHook
 import com.parallelc.mixflipmod.hook.TinyKeyguardShortcutHook
 import com.parallelc.mixflipmod.hook.SogouHook
 import com.parallelc.mixflipmod.hook.SystemHook
@@ -38,6 +39,7 @@ class Main : XposedModule() {
         SogouHook,
         PersonalAssistantHook,
         QuickSearchBoxHook,
+        SmsMuteHook,
         TinyKeyguardShortcutHook,
     )
 

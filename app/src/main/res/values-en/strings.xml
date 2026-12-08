@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sms_mute_notifications">Mute SMS from this number</string>
+    <string name="sms_unmute_notifications">Unmute SMS from this number</string>
+    <string name="sms_muted_title">Muted · %1$s</string>
+    <string name="sms_muted_description">Muted</string>
+    <string name="pref_sms_mute">Mute SMS by number</string>
+    <string name="pref_sms_mute_summary">Manage notifications in individual SMS conversations. Restart Messages after changing this setting</string>
+</resources>

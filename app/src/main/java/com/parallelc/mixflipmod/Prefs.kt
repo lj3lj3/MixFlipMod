@@ -23,6 +23,9 @@ object Prefs {
     const val SYSUI_STATUS_BAR_ICON_MAX = "sysui_status_bar_icon_max"
     const val SYSUI_STATUS_BAR_CLOCK   = "sysui_status_bar_clock"
 
+    // com.android.mms
+    const val SMS_MUTE_ENABLED = "sms_mute_enabled"
+
     // com.miui.fliphome
     const val FLIPHOME_NO_START_PAGE   = "fliphome_no_start_page"
     const val FLIPHOME_DOUBLE_TAP_LOCK = "fliphome_double_tap_lock"

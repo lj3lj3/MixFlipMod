@@ -24,6 +24,13 @@
     <string name="pref_hide_outer">隐藏外屏状态</string>
     <string name="pref_hide_outer_summary">恢复系统应用默认样式</string>
 
+    <string name="sms_mute_notifications">静音此号码的短信</string>
+    <string name="sms_unmute_notifications">恢复此号码的短信通知</string>
+    <string name="sms_muted_title">已静音 · %1$s</string>
+    <string name="sms_muted_description">已静音</string>
+    <string name="pref_sms_mute">单号码短信静音</string>
+    <string name="pref_sms_mute_summary">在短信会话中管理号码的通知。切换后需重启短信</string>
+
     <string name="system_framework">系统框架</string>
     <string name="system_framework_summary">system</string>
     <string name="pref_system_compat_config">解除外屏应用限制</string>

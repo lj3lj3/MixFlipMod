@@ -258,6 +258,13 @@ private val gboardConfig = AppConfig(
     ),
 )
 
+private val smsConfig = AppConfig(
+    packageName = "com.android.mms",
+    prefs = listOf(
+        PrefSpec.Switch(Prefs.SMS_MUTE_ENABLED, R.string.pref_sms_mute, R.string.pref_sms_mute_summary),
+    ),
+)
+
 internal val configNodes = listOf(
     ConfigNode.Group(
         id = "hide_outer",
@@ -270,8 +277,11 @@ internal val configNodes = listOf(
     ConfigNode.Package(flipHomeConfig),
     ConfigNode.Package(personalAssistantConfig),
     ConfigNode.Package(quickSearchBoxConfig),
+    ConfigNode.Package(smsConfig),
     ConfigNode.Package(sogouConfig),
     ConfigNode.Package(gboardConfig),
 )
 
 internal val appConfigs = configNodes.flatMap { it.packages }
+    .groupBy { it.packageName }
+    .map { (packageName, configs) -> AppConfig(packageName, configs.flatMap { it.prefs }) }
